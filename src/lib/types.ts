@@ -489,4 +489,12 @@ export interface ThermalTicket {
   skipped: boolean;
   itemCount: number;
 }
+// Kompatibilitas kontrak lama Kasir-In (sementara sebelum migrasi penuh)
+export type StockStation = 'kitchen' | 'bar' | 'retail';
+export type LegacyCostMethod = 'AVG' | 'FIFO' | CostMethod;
+export type CategoryItem = CategoryRecord;
+export type IngredientItem = Ingredient;
+export type PromoItem = PromoRecord;
+export type ShiftSession = Shift;
+export type LegacySalesChannel = SalesChannel | 'dine_in' | 'takeaway';
 
