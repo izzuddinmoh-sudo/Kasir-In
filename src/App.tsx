@@ -862,6 +862,7 @@ export default function App() {
               onAddConsignment={handleAddConsignment}
               onAddExpense={handleAddExpense}
               onNotify={notify}
+              settings={settings as never}
             />
           )}
 
@@ -932,4 +933,3 @@ export default function App() {
     </div>
   );
 }
-
