@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Wallet, ArrowDownCircle, ArrowUpCircle, PackagePlus, ClipboardCheck } from 'lucide-react';
-import type { ShiftSession, SidebarRoute } from '../lib/types';
+import type { Shift, SidebarRoute } from '../lib/types';
 import { formatRupiah } from '../lib/format';
 import { DataPortBar } from './DataPortBar';
 import {
@@ -50,7 +50,7 @@ export interface ExpenseEntry {
 interface FinanceViewProps {
   route: Extract<SidebarRoute, 'purchases' | 'consignment' | 'finance' | 'reports'>;
   brandSlug: string;
-  activeShift: ShiftSession | null;
+  activeShift: Shift | null;
   ledger: LedgerEntry[];
   purchases: PurchaseEntry[];
   consignments: ConsignmentEntry[];
@@ -78,26 +78,22 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   onAddExpense,
   onNotify,
 }) => {
-  // Shift
   const [cashierName, setCashierName] = useState('Kasir');
   const [openingCash, setOpeningCash] = useState('200000');
   const [closingCash, setClosingCash] = useState('0');
   const [shiftNote, setShiftNote] = useState('');
 
-  // Pembelian Supplier
   const [supplier, setSupplier] = useState('');
   const [purItem, setPurItem] = useState('');
   const [purQty, setPurQty] = useState('1');
   const [purUnitCost, setPurUnitCost] = useState('50000');
 
-  // Titip Barang (Konsinyasi)
   const [partner, setPartner] = useState('');
   const [consItem, setConsItem] = useState('');
   const [consQty, setConsQty] = useState('1');
   const [partnerShare, setPartnerShare] = useState('10000');
   const [storeShare, setStoreShare] = useState('5000');
 
-  // Pengeluaran Operasional
   const [expCategory, setExpCategory] = useState('Operasional');
   const [expNote, setExpNote] = useState('');
   const [expAmount, setExpAmount] = useState('25000');
@@ -128,7 +124,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Header + Import/Export */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E4E6E2] bg-white p-4">
         <div>
           <h2 className="text-lg font-bold text-[#141715]">{title}</h2>
@@ -142,9 +137,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             label="Pembelian"
             onExportCsv={() =>
               exportRowsToCsv(
-                purchases as unknown as Record<string, unknown>[],
+                `kasir-in-${brandSlug}-purchases.csv`,
                 ['id', 'supplier', 'itemName', 'qty', 'unitCost', 'total'],
-                `kasir-in-${brandSlug}-purchases`
+                purchases.map((p) => [p.id, p.supplier, p.itemName, p.qty, p.unitCost, p.total])
               )
             }
             onExportJson={() => exportRowsToJson(purchases, `kasir-in-${brandSlug}-purchases`)}
@@ -182,9 +177,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             label="Konsinyasi"
             onExportCsv={() =>
               exportRowsToCsv(
-                consignments as unknown as Record<string, unknown>[],
+                `kasir-in-${brandSlug}-consignments.csv`,
                 ['id', 'partner', 'itemName', 'qty', 'partnerShare', 'storeShare'],
-                `kasir-in-${brandSlug}-consignments`
+                consignments.map((c) => [c.id, c.partner, c.itemName, c.qty, c.partnerShare, c.storeShare])
               )
             }
             onExportJson={() => exportRowsToJson(consignments, `kasir-in-${brandSlug}-consignments`)}
@@ -219,9 +214,17 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             label="Buku Kas"
             onExportCsv={() =>
               exportRowsToCsv(
-                ledger as unknown as Record<string, unknown>[],
+                `kasir-in-${brandSlug}-ledger.csv`,
                 ['id', 'type', 'direction', 'amount', 'cogs', 'customerName', 'note'],
-                `kasir-in-${brandSlug}-ledger`
+                ledger.map((row) => [
+                  row.id,
+                  row.type,
+                  row.direction,
+                  row.amount,
+                  row.cogs ?? 0,
+                  row.customerName ?? '',
+                  row.note ?? '',
+                ])
               )
             }
             onExportJson={() => exportRowsToJson(ledger, `kasir-in-${brandSlug}-ledger`)}
@@ -253,7 +256,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         )}
       </div>
 
-      {/* Ringkasan Keuangan */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div className="rounded-2xl border border-[#E4E6E2] bg-white p-4">
           <div className="flex items-center gap-1.5 text-xs text-[#565E59]">
@@ -293,7 +295,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         </div>
       </div>
 
-      {/* Shift Kasir & Pengeluaran Operasional */}
       {(route === 'finance' || route === 'reports') && (
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="space-y-3 rounded-2xl border border-[#E4E6E2] bg-white p-4">
@@ -342,7 +343,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 className="space-y-2.5"
               >
                 <div className="rounded-xl bg-[#ECFDF5] p-3 text-xs text-[#065F46]">
-                  Shift aktif: <strong>{activeShift.cashier}</strong> · Modal awal{' '}
+                  Shift aktif: <strong>{activeShift.cashierName}</strong> · Modal awal{' '}
                   <strong>{formatRupiah(activeShift.openingCash)}</strong>
                 </div>
                 <input
@@ -416,7 +417,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         </div>
       )}
 
-      {/* Pembelian Supplier */}
       {route === 'purchases' && (
         <div className="space-y-3">
           <form
@@ -489,7 +489,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         </div>
       )}
 
-      {/* Titip Barang / Konsinyasi */}
       {route === 'consignment' && (
         <div className="space-y-3">
           <form
@@ -570,7 +569,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         </div>
       )}
 
-      {/* Riwayat Buku Kas & Pengeluaran */}
       {(route === 'finance' || route === 'reports') && (
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="divide-y divide-[#EEF0EC] rounded-2xl border border-[#E4E6E2] bg-white">
