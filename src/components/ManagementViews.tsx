@@ -138,6 +138,16 @@ export interface ManagementHandlers {
     }[]
   ) => void;
 }
+export type ManagementRoute = Extract<
+  SidebarRoute,
+  | 'mgmt_items'
+  | 'mgmt_categories'
+  | 'mgmt_stock'
+  | 'mgmt_opname'
+  | 'mgmt_recipes'
+  | 'mgmt_bundles'
+  | 'mgmt_promos'
+>;
 
 interface ManagementViewsProps {
   route: Extract<
