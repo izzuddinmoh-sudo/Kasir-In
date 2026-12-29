@@ -10,6 +10,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type {
+  OutletSettings,
   PaymentMethod,
   SalesChannel,
   ShiftSession,
@@ -58,9 +59,9 @@ export function assertRolePermission(role: UserMode, subCollection: string): voi
 }
 
 export interface BrandMetaDoc {
-  settings?: {
+  settings?: Partial<OutletSettings> & {
     brandName?: string;
-    costMethod?: 'AVG' | 'FIFO';
+    costMethod?: 'AVG' | 'FIFO' | OutletSettings['costMethod'];
     taxPct?: number;
   };
   activeShift?: ShiftSession | null;
