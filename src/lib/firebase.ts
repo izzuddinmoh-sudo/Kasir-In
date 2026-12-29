@@ -14,16 +14,19 @@ import type {
   SalesChannel,
   ShiftSession,
   StockStation,
-  UserMode,
 } from './types';
 
+export type UserMode = 'cashier' | 'owner';
+
+const viteEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env ?? {};
+
 export const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'kasir-irama-kopi',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || '',
+  apiKey: viteEnv.VITE_FIREBASE_API_KEY || '',
+  authDomain: viteEnv.VITE_FIREBASE_AUTH_DOMAIN || '',
+  projectId: viteEnv.VITE_FIREBASE_PROJECT_ID || 'kasir-irama-kopi',
+  storageBucket: viteEnv.VITE_FIREBASE_STORAGE_BUCKET || '',
+  messagingSenderId: viteEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+  appId: viteEnv.VITE_FIREBASE_APP_ID || '',
 };
 
 export const isFirebaseConfigured = Boolean(firebaseConfig.projectId);
@@ -31,7 +34,11 @@ export const isFirebaseConfigured = Boolean(firebaseConfig.projectId);
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app);
 
-// Diambil dari pola guard di firebase.docx, disesuaikan ke koleksi Kasir-In
+// Dipanggil oleh src/main.tsx (aman di GitHub Pages/browser tanpa error build)
+export async function initAnalyticsSafe(): Promise<void> {
+  return;
+}
+
 const OWNER_ONLY_COLLECTIONS = new Set([
   'pricing_changes',
   'recipes',
