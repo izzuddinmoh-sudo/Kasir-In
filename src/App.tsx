@@ -30,15 +30,18 @@ import {
   subscribeBrandMeta,
   upsertBrandDoc,
 } from './lib/firebase';
-import { formatRupiah, resolveBrandSlugFromUrl } from './lib/format';
+import { defaultChannelPricing, formatRupiah, resolveBrandSlugFromUrl, todayIsoDate } from './lib/format';
 import type {
   AppState,
-  CategoryItem,
-  IngredientItem,
+  CategoryRecord,
+  CostMethod,
+  Ingredient,
   MenuItem,
-  PromoItem,
-  ShiftSession,
+  OutletSettings,
+  PromoRecord,
+  Shift,
   SidebarRoute,
+  TaxMode,
 } from './lib/types';
 import { PosView } from './components/PosView';
 import {
@@ -65,7 +68,7 @@ const NAV_GROUPS: Array<{
   {
     title: 'Operasional',
     items: [
-      { route: 'pos', label: 'Kasir (POS)', icon: ShoppingCart },
+      { route: 'pos', label: 'Transaksi Penjualan', icon: ShoppingCart },
       { route: 'purchases', label: 'Pembelian Supplier', icon: Truck },
       { route: 'consignment', label: 'Titip Barang', icon: Package },
     ],
@@ -77,7 +80,7 @@ const NAV_GROUPS: Array<{
       { route: 'mgmt_categories', label: 'Kategori', icon: Layers },
       { route: 'mgmt_stock', label: 'Stok Bahan', icon: ClipboardList },
       { route: 'mgmt_opname', label: 'Stok Opname', icon: ReceiptText },
-      { route: 'mgmt_recipes', label: 'Resep Racikan', icon: CreditCard },
+      { route: 'mgmt_recipes', label: 'Resep', icon: CreditCard },
       { route: 'mgmt_bundles', label: 'Bundling', icon: Package },
       { route: 'mgmt_promos', label: 'Promo', icon: Tag },
     ],
@@ -85,8 +88,8 @@ const NAV_GROUPS: Array<{
   {
     title: 'Keuangan',
     items: [
-      { route: 'finance', label: 'Shift & Kas', icon: Wallet },
-      { route: 'reports', label: 'Laporan Laba Rugi', icon: BarChart3 },
+      { route: 'finance', label: 'Shift', icon: Wallet },
+      { route: 'reports', label: 'Laporan', icon: BarChart3 },
       { route: 'settings', label: 'Pengaturan', icon: Settings },
     ],
   },
@@ -109,6 +112,34 @@ const FINANCE_ROUTES = new Set<SidebarRoute>([
   'reports',
 ]);
 
+function createDefaultSettings(brandSlug: string, defaultBrandName: string): OutletSettings {
+  return {
+    tenantId: brandSlug,
+    outletName: defaultBrandName,
+    outletAddress: '',
+    outletPhone: '',
+    receiptFooter: 'Terima kasih telah berkunjung',
+    defaultPaperWidth: '58mm',
+    cashierName: 'Kasir',
+    costMethod: 'average',
+    ownerAutoLockMinutes: 15,
+    targetMarginPct: 65,
+    shiftDiffTolerance: 0,
+    themeAccent: '#1B4332',
+    themeBg: '#F4F6F4',
+    taxEnabled: false,
+    taxName: 'Pajak',
+    taxRatePct: 0,
+    taxInclusive: false,
+    demoModeEnabled: false,
+    printers: {
+      customer: { enabled: true, paperWidth: '58mm', method: 'browser' },
+      kitchen: { enabled: false, paperWidth: '58mm', method: 'browser' },
+      bar: { enabled: false, paperWidth: '58mm', method: 'browser' },
+    },
+  };
+}
+
 export default function App() {
   const brandSlug = useMemo(() => resolveBrandSlugFromUrl(), []);
   const defaultBrandName = brandSlug === 'irama-kopi' ? 'Irama Kopi' : brandSlug;
@@ -118,20 +149,18 @@ export default function App() {
   const [customerName, setCustomerName] = useState('');
   const [toast, setToast] = useState<string | null>(null);
 
-  const [activeShift, setActiveShift] = useState<ShiftSession | null>(null);
-  const [categories, setCategories] = useState<CategoryItem[]>([]);
-  const [ingredients, setIngredients] = useState<IngredientItem[]>([]);
+  const [activeShift, setActiveShift] = useState<Shift | null>(null);
+  const [categories, setCategories] = useState<CategoryRecord[]>([]);
+  const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [items, setItems] = useState<MenuItem[]>([]);
-  const [promos, setPromos] = useState<PromoItem[]>([]);
+  const [promos, setPromos] = useState<PromoRecord[]>([]);
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [purchases, setPurchases] = useState<PurchaseEntry[]>([]);
   const [consignments, setConsignments] = useState<ConsignmentEntry[]>([]);
   const [expenses, setExpenses] = useState<ExpenseEntry[]>([]);
-  const [settings, setSettings] = useState<AppState['settings']>({
-    brandName: defaultBrandName,
-    costMethod: 'AVG',
-    taxPct: 0,
-  });
+  const [settings, setSettings] = useState<OutletSettings>(() =>
+    createDefaultSettings(brandSlug, defaultBrandName)
+  );
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -140,24 +169,67 @@ export default function App() {
     }, 3500);
   };
 
+  const runSafe = async (label: string, fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      notify(`Gagal ${label}: ${detail}`);
+    }
+  };
+
   useEffect(() => {
+    const fallback = createDefaultSettings(brandSlug, defaultBrandName);
     const unsubs = [
       subscribeBrandMeta(brandSlug, (meta) => {
-        if (meta.settings) {
-          setSettings((prev) => ({
-            ...prev,
-            ...meta.settings,
-            brandName: meta.settings?.brandName || defaultBrandName,
-          }));
-        }
+        const rawSettings = (meta.settings ?? {}) as Partial<OutletSettings> & {
+          brandName?: string;
+          taxPct?: number;
+          costMethod?: CostMethod | 'AVG' | 'FIFO';
+        };
+        const mappedCost: CostMethod =
+          rawSettings.costMethod === 'latest' || rawSettings.costMethod === 'FIFO'
+            ? 'latest'
+            : 'average';
+        const mappedRate =
+          typeof rawSettings.taxRatePct === 'number'
+            ? rawSettings.taxRatePct
+            : typeof rawSettings.taxPct === 'number'
+              ? rawSettings.taxPct
+              : fallback.taxRatePct;
+
+        setSettings((prev) => ({
+          ...fallback,
+          ...prev,
+          ...rawSettings,
+          tenantId: brandSlug,
+          outletName: rawSettings.outletName || rawSettings.brandName || defaultBrandName,
+          costMethod: mappedCost,
+          taxRatePct: mappedRate,
+          taxEnabled:
+            typeof rawSettings.taxEnabled === 'boolean' ? rawSettings.taxEnabled : mappedRate > 0,
+          printers: {
+            ...fallback.printers,
+            ...(rawSettings.printers ?? {}),
+          },
+        }));
+
         if (meta.activeShift !== undefined) {
-          setActiveShift(meta.activeShift);
+          const rawShift = meta.activeShift as (Shift & { cashier?: string }) | null;
+          setActiveShift(
+            rawShift
+              ? {
+                  ...rawShift,
+                  cashierName: rawShift.cashierName || rawShift.cashier || 'Kasir',
+                }
+              : null
+          );
         }
       }),
-      subscribeBrandCollection<CategoryItem>(brandSlug, 'categories', setCategories),
-      subscribeBrandCollection<IngredientItem>(brandSlug, 'ingredients', setIngredients),
+      subscribeBrandCollection<CategoryRecord>(brandSlug, 'categories', setCategories),
+      subscribeBrandCollection<Ingredient>(brandSlug, 'ingredients', setIngredients),
       subscribeBrandCollection<MenuItem>(brandSlug, 'items', setItems),
-      subscribeBrandCollection<PromoItem>(brandSlug, 'promos', setPromos),
+      subscribeBrandCollection<PromoRecord>(brandSlug, 'promos', setPromos),
       subscribeBrandCollection<LedgerEntry>(brandSlug, 'ledger', setLedger),
       subscribeBrandCollection<PurchaseEntry>(brandSlug, 'purchases', setPurchases),
       subscribeBrandCollection<ConsignmentEntry>(brandSlug, 'consignments', setConsignments),
@@ -171,187 +243,465 @@ export default function App() {
 
   const appState: AppState = useMemo(
     () => ({
-      brandSlug,
-      activeShift,
       categories,
       ingredients,
       items,
       promos,
+      staff: [],
+      consignments: [],
+      heldBills: [],
+      transactions: [],
+      cashMovements: [],
+      financeEntries: [],
+      supplierPurchases: [],
+      stockLogs: [],
+      shifts: activeShift ? [activeShift] : [],
+      auditLogs: [],
       settings,
+      orderSequence: 1,
     }),
-    [brandSlug, activeShift, categories, ingredients, items, promos, settings]
+    [categories, ingredients, items, promos, activeShift, settings]
   );
 
   const managementHandlers: ManagementHandlers = {
-    onNotify: notify,
-    onForceSync: (payload) => {
-      if (payload.items) setItems(payload.items);
-      if (payload.ingredients) setIngredients(payload.ingredients);
-      if (payload.categories) setCategories(payload.categories);
-      if (payload.promos) setPromos(payload.promos);
+    onOpenPriceEditor: () => {
+      notify('Editor harga 4 channel segera terhubung di modul berikutnya.');
     },
-    onSaveFinishedItem: async (payload) => {
-      const id = payload.id || `item-${Date.now()}`;
-      await upsertBrandDoc(brandSlug, 'items', id, {
-        ...payload,
-        id,
-        stock_type: route === 'mgmt_bundles' ? 'bundle' : 'finished',
+    onAddIngredient: (payload) => {
+      void runSafe('tambah bahan baku', async () => {
+        const nowIso = new Date().toISOString();
+        const id = `ing-${Date.now()}`;
+        const docData: Ingredient = {
+          id,
+          sku: `BHN-${Date.now().toString().slice(-4)}`,
+          name: payload.name,
+          unit: payload.unit,
+          stock: payload.stock,
+          min_stock: payload.min_stock,
+          avg_cost_per_unit: payload.avg_cost_per_unit,
+          prev_cost_per_unit: payload.avg_cost_per_unit,
+          latest_cost_per_unit: payload.avg_cost_per_unit,
+          updatedAt: nowIso,
+        };
+        await upsertBrandDoc(brandSlug, 'ingredients', id, docData as unknown as Record<string, unknown>);
+        notify(`Bahan "${payload.name}" ditambahkan.`);
       });
-      notify(`Barang "${payload.name}" tersimpan.`);
     },
-    onDeleteItem: async (id) => {
-      await deleteDoc(doc(db, 'brands', brandSlug, 'items', id));
-      notify('Barang dihapus.');
-    },
-    onSaveCategory: async (payload) => {
-      const id = payload.id || `cat-${Date.now()}`;
-      await upsertBrandDoc(brandSlug, 'categories', id, { ...payload, id });
-      notify(`Kategori "${payload.name}" tersimpan.`);
-    },
-    onDeleteCategory: async (id) => {
-      await deleteDoc(doc(db, 'brands', brandSlug, 'categories', id));
-      notify('Kategori dihapus.');
-    },
-    onAddIngredient: async (payload) => {
-      const id = `ing-${Date.now()}`;
-      await upsertBrandDoc(brandSlug, 'ingredients', id, { ...payload, id });
-      notify(`Bahan "${payload.name}" ditambahkan.`);
-    },
-    onUpdateIngredient: async (id, patch) => {
-      await upsertBrandDoc(brandSlug, 'ingredients', id, patch as Record<string, unknown>);
-      notify('Bahan baku diperbarui.');
-    },
-    onRestockIngredient: async (id, addQty, unitCost) => {
-      const ingRef = doc(db, 'brands', brandSlug, 'ingredients', id);
-      const ledgerRef = doc(collection(db, 'brands', brandSlug, 'ledger'));
-      await runTransaction(db, async (tx) => {
-        const snap = await tx.get(ingRef);
-        if (!snap.exists()) return;
-        const data = snap.data() as IngredientItem;
-        const prevStock = Number(data.stock) || 0;
-        const prevCost = Number(data.avg_cost_per_unit) || 0;
-        const nextStock = prevStock + addQty;
-        const nextAvg =
-          settings.costMethod === 'AVG' && nextStock > 0
-            ? Math.round((prevStock * prevCost + addQty * unitCost) / nextStock)
-            : unitCost || prevCost;
+    onRestockIngredient: (
+      ingredientId,
+      addQty,
+      unitCost,
+      note,
+      costMethod,
+      inputUnit,
+      conversionFactor
+    ) => {
+      void runSafe('restok bahan baku', async () => {
+        const conv = conversionFactor && conversionFactor > 0 ? conversionFactor : 1;
+        const baseQtyAdded = addQty * conv;
+        const unitCostPerBase = conv > 0 ? unitCost / conv : unitCost;
+        const method = costMethod || settings.costMethod;
 
-        tx.update(ingRef, { stock: nextStock, avg_cost_per_unit: nextAvg });
-        tx.set(ledgerRef, {
-          type: 'restock',
-          direction: 'out',
-          amount: addQty * unitCost,
-          shiftId: activeShift?.id ?? null,
-          note: `Restok ${data.name} (+${addQty} ${data.unit})`,
-          createdAt: serverTimestamp(),
+        const ingRef = doc(db, 'brands', brandSlug, 'ingredients', ingredientId);
+        const ledgerRef = doc(collection(db, 'brands', brandSlug, 'ledger'));
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ingRef);
+          if (!snap.exists()) return;
+          const data = snap.data() as Ingredient;
+          const prevStock = Number(data.stock) || 0;
+          const prevCost = Number(data.avg_cost_per_unit) || 0;
+          const nextStock = prevStock + baseQtyAdded;
+          const nextAvg =
+            method === 'latest'
+              ? unitCostPerBase
+              : nextStock > 0
+                ? Math.round((prevStock * prevCost + baseQtyAdded * unitCostPerBase) / nextStock)
+                : unitCostPerBase;
+
+          tx.update(ingRef, {
+            stock: nextStock,
+            prev_cost_per_unit: prevCost,
+            latest_cost_per_unit: unitCostPerBase,
+            avg_cost_per_unit: nextAvg,
+            updatedAt: new Date().toISOString(),
+          });
+          tx.set(ledgerRef, {
+            type: 'restock',
+            direction: 'out',
+            amount: Math.round(addQty * unitCost),
+            shiftId: activeShift?.id ?? null,
+            note: note || `Restok ${data.name} (+${addQty} ${inputUnit || data.unit})`,
+            createdAt: serverTimestamp(),
+          });
         });
+        notify(`Restok +${addQty} ${inputUnit || ''} tersimpan.`);
       });
-      notify(`Restok +${addQty} tersimpan & tercatat di kas.`);
     },
-    onSubmitOpname: async (entries) => {
-      const logRef = doc(collection(db, 'brands', brandSlug, 'stockLogs'));
-      await runTransaction(db, async (tx) => {
-        const deltas: Array<{ ingredientId: string; diff: number }> = [];
-        for (const entry of entries) {
-          const ref = doc(db, 'brands', brandSlug, 'ingredients', entry.ingredientId);
-          const snap = await tx.get(ref);
-          if (!snap.exists()) continue;
-          const prev = Number(snap.data().stock) || 0;
-          deltas.push({ ingredientId: entry.ingredientId, diff: entry.physicalStock - prev });
-          tx.update(ref, { stock: entry.physicalStock });
+    onUpdateIngredientMinStock: (ingredientId, minStock) => {
+      void runSafe('ubah batas stok minimum', async () => {
+        await upsertBrandDoc(brandSlug, 'ingredients', ingredientId, {
+          min_stock: minStock,
+          updatedAt: new Date().toISOString(),
+        });
+        notify('Batas stok minimum diperbarui.');
+      });
+    },
+    onDeleteIngredient: (ingredientId) => {
+      void runSafe('hapus bahan baku', async () => {
+        await deleteDoc(doc(db, 'brands', brandSlug, 'ingredients', ingredientId));
+        notify('Bahan baku dihapus.');
+      });
+    },
+    onSaveFinishedItem: (payload) => {
+      void runSafe('simpan barang', async () => {
+        const nowIso = new Date().toISOString();
+        const id = payload.id || `item-${Date.now()}`;
+        const existing = items.find((it) => it.id === id);
+        const docData: MenuItem = {
+          id,
+          sku: payload.sku || existing?.sku || `BRG-${Date.now().toString().slice(-4)}`,
+          barcode: payload.barcode || existing?.barcode || '',
+          name: payload.name,
+          category: payload.category,
+          stock_type: 'finished',
+          station: payload.station,
+          sell_price: payload.sell_price,
+          channel_pricing: existing?.channel_pricing || defaultChannelPricing(20),
+          stock: payload.stock,
+          min_stock: payload.min_stock,
+          avg_cost_per_unit: payload.avg_cost_per_unit,
+          prev_cost_per_unit: existing?.prev_cost_per_unit ?? payload.avg_cost_per_unit,
+          latest_cost_per_unit: existing?.latest_cost_per_unit ?? payload.avg_cost_per_unit,
+          recipe: existing?.recipe || [],
+          batch_stock: existing?.batch_stock || 0,
+          taxMode: (payload.taxMode || existing?.taxMode || 'exempt') as TaxMode,
+          imageUrl: payload.imageUrl ?? existing?.imageUrl,
+          has_drink_modifiers: payload.has_drink_modifiers ?? existing?.has_drink_modifiers,
+          unit: payload.unit,
+          updatedAt: nowIso,
+        };
+        await upsertBrandDoc(brandSlug, 'items', id, docData as unknown as Record<string, unknown>);
+        notify(`Barang "${payload.name}" tersimpan.`);
+      });
+    },
+    onRestockFinishedItem: (
+      itemId,
+      addQty,
+      unitCost,
+      note,
+      costMethod,
+      inputUnit,
+      conversionFactor
+    ) => {
+      void runSafe('restok barang jadi', async () => {
+        const conv = conversionFactor && conversionFactor > 0 ? conversionFactor : 1;
+        const baseQtyAdded = addQty * conv;
+        const unitCostPerBase = conv > 0 ? unitCost / conv : unitCost;
+        const method = costMethod || settings.costMethod;
+
+        const itemRef = doc(db, 'brands', brandSlug, 'items', itemId);
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(itemRef);
+          if (!snap.exists()) return;
+          const data = snap.data() as MenuItem;
+          const prevStock = Number(data.stock) || 0;
+          const prevCost = Number(data.avg_cost_per_unit) || 0;
+          const nextStock = prevStock + baseQtyAdded;
+          const nextAvg =
+            method === 'latest'
+              ? unitCostPerBase
+              : nextStock > 0
+                ? Math.round((prevStock * prevCost + baseQtyAdded * unitCostPerBase) / nextStock)
+                : unitCostPerBase;
+          tx.update(itemRef, {
+            stock: nextStock,
+            prev_cost_per_unit: prevCost,
+            latest_cost_per_unit: unitCostPerBase,
+            avg_cost_per_unit: nextAvg,
+            updatedAt: new Date().toISOString(),
+          });
+        });
+        notify(`Restok barang +${addQty} ${inputUnit || ''} tersimpan${note ? ` (${note})` : ''}.`);
+      });
+    },
+    onUpdateItemMinStock: (itemId, minStock) => {
+      void runSafe('ubah min stok barang', async () => {
+        await upsertBrandDoc(brandSlug, 'items', itemId, {
+          min_stock: minStock,
+          updatedAt: new Date().toISOString(),
+        });
+        notify('Batas stok minimum diperbarui.');
+      });
+    },
+    onDeleteItem: (itemId) => {
+      void runSafe('hapus item', async () => {
+        await deleteDoc(doc(db, 'brands', brandSlug, 'items', itemId));
+        notify('Item dihapus.');
+      });
+    },
+    onSaveCategory: (payload) => {
+      void runSafe('simpan kategori', async () => {
+        const id = payload.id || `cat-${Date.now()}`;
+        const docData: CategoryRecord = { id, name: payload.name, slug: payload.slug };
+        await upsertBrandDoc(brandSlug, 'categories', id, docData as unknown as Record<string, unknown>);
+        notify(`Kategori "${payload.name}" tersimpan.`);
+      });
+    },
+    onDeleteCategory: (id) => {
+      void runSafe('hapus kategori', async () => {
+        await deleteDoc(doc(db, 'brands', brandSlug, 'categories', id));
+        notify('Kategori dihapus.');
+      });
+    },
+    onSaveRecipeItem: (payload) => {
+      void runSafe('simpan resep', async () => {
+        const nowIso = new Date().toISOString();
+        const id = payload.id || `rec-${Date.now()}`;
+        const existing = items.find((it) => it.id === id);
+        const docData: MenuItem = {
+          id,
+          sku: existing?.sku || `RCP-${Date.now().toString().slice(-4)}`,
+          barcode: existing?.barcode || '',
+          name: payload.name,
+          category: payload.category,
+          stock_type: 'recipe',
+          station: payload.station,
+          sell_price: payload.sell_price,
+          channel_pricing: existing?.channel_pricing || defaultChannelPricing(20),
+          stock: existing?.stock || 0,
+          min_stock: existing?.min_stock || 0,
+          avg_cost_per_unit: existing?.avg_cost_per_unit || 0,
+          recipe: payload.recipe,
+          batch_stock: existing?.batch_stock || 0,
+          taxMode: existing?.taxMode || 'exempt',
+          imageUrl: payload.imageUrl ?? existing?.imageUrl,
+          has_drink_modifiers: payload.has_drink_modifiers,
+          unit: payload.unit,
+          updatedAt: nowIso,
+        };
+        await upsertBrandDoc(brandSlug, 'items', id, docData as unknown as Record<string, unknown>);
+        notify(`Resep "${payload.name}" tersimpan.`);
+      });
+    },
+    onProduceBatch: (itemId, qty, note) => {
+      const target = items.find((i) => i.id === itemId && i.stock_type === 'recipe');
+      if (!target) return { ok: false, error: 'Resep tidak ditemukan.' };
+      for (const comp of target.recipe) {
+        const ing = ingredients.find((i) => i.id === comp.ingredientId);
+        if (!ing || ing.stock < comp.qty * qty) {
+          return { ok: false, error: `Stok ${ing?.name || 'bahan'} tidak mencukupi.` };
         }
-        tx.set(logRef, {
-          type: 'opname',
-          entries,
-          deltas,
-          shiftId: activeShift?.id ?? null,
-          createdAt: serverTimestamp(),
+      }
+      void runSafe('produksi batch', async () => {
+        await runTransaction(db, async (tx) => {
+          const itemRef = doc(db, 'brands', brandSlug, 'items', itemId);
+          const itemSnap = await tx.get(itemRef);
+          if (!itemSnap.exists()) return;
+          const curItem = itemSnap.data() as MenuItem;
+          for (const comp of target.recipe) {
+            const ingRef = doc(db, 'brands', brandSlug, 'ingredients', comp.ingredientId);
+            const ingSnap = await tx.get(ingRef);
+            if (!ingSnap.exists()) continue;
+            const curIng = ingSnap.data() as Ingredient;
+            tx.update(ingRef, {
+              stock: Math.max(0, (Number(curIng.stock) || 0) - comp.qty * qty),
+              updatedAt: new Date().toISOString(),
+            });
+          }
+          tx.update(itemRef, {
+            batch_stock: (Number(curItem.batch_stock) || 0) + qty,
+            updatedAt: new Date().toISOString(),
+          });
         });
+        notify(`Produksi ${qty} ${target.unit} ${target.name} tersimpan${note ? ` (${note})` : ''}.`);
       });
-      notify('Stok opname tersimpan.');
+      return { ok: true };
     },
-    onSavePromo: async (payload) => {
-      const id = `promo-${Date.now()}`;
-      await upsertBrandDoc(brandSlug, 'promos', id, { ...payload, id });
-      notify(`Promo ${payload.code} disimpan.`);
+    onSaveBundleItem: (payload) => {
+      void runSafe('simpan bundling', async () => {
+        const nowIso = new Date().toISOString();
+        const id = payload.id || `bnd-${Date.now()}`;
+        const existing = items.find((it) => it.id === id);
+        const normalSum = payload.bundle_items.reduce((sum, b) => {
+          const child = items.find((it) => it.id === b.itemId);
+          return sum + (child ? child.sell_price * b.qty : 0);
+        }, 0);
+        const finalPrice =
+          payload.pricingMode === 'fixed'
+            ? payload.fixedPrice
+            : Math.round(normalSum * (1 - Math.min(95, payload.discountPct) / 100));
+
+        const docData: MenuItem = {
+          id,
+          sku: existing?.sku || `BND-${Date.now().toString().slice(-4)}`,
+          barcode: existing?.barcode || '',
+          name: payload.name,
+          category: payload.category,
+          stock_type: 'bundle',
+          station: payload.station,
+          sell_price: finalPrice,
+          channel_pricing: existing?.channel_pricing || defaultChannelPricing(20),
+          stock: 0,
+          min_stock: 0,
+          avg_cost_per_unit: 0,
+          recipe: [],
+          batch_stock: 0,
+          bundle_items: payload.bundle_items,
+          bundle_pricing_mode: payload.pricingMode,
+          bundle_discount_pct: payload.discountPct,
+          imageUrl: payload.imageUrl ?? existing?.imageUrl,
+          unit: 'paket',
+          updatedAt: nowIso,
+        };
+        await upsertBrandDoc(brandSlug, 'items', id, docData as unknown as Record<string, unknown>);
+        notify(`Bundling "${payload.name}" tersimpan.`);
+      });
     },
-    onTogglePromo: async (id, nextActive) => {
-      await upsertBrandDoc(brandSlug, 'promos', id, { active: nextActive });
-      notify('Status promo diperbarui.');
+    onSavePromo: (payload) => {
+      void runSafe('simpan promo', async () => {
+        const id = payload.id || `promo-${Date.now()}`;
+        const docData: PromoRecord = {
+          id,
+          name: payload.name,
+          code: payload.code,
+          discountPct: payload.discountPct,
+          targetItemId: payload.targetItemId,
+          channels: payload.channels,
+          startDate: payload.startDate || todayIsoDate(),
+          endDate: payload.endDate || todayIsoDate(),
+          active: payload.active,
+          createdAt: new Date().toISOString(),
+        };
+        await upsertBrandDoc(brandSlug, 'promos', id, docData as unknown as Record<string, unknown>);
+        notify(`Promo ${payload.code} tersimpan.`);
+      });
+    },
+    onTogglePromo: (id) => {
+      void runSafe('ubah status promo', async () => {
+        const target = promos.find((p) => p.id === id);
+        if (!target) return;
+        await upsertBrandDoc(brandSlug, 'promos', id, { active: !target.active });
+        notify('Status promo diperbarui.');
+      });
+    },
+    onDeletePromo: (id) => {
+      void runSafe('hapus promo', async () => {
+        await deleteDoc(doc(db, 'brands', brandSlug, 'promos', id));
+        notify('Promo dihapus.');
+      });
+    },
+    onSubmitOpname: (entries) => {
+      void runSafe('simpan stok opname', async () => {
+        const logRef = doc(collection(db, 'brands', brandSlug, 'stockLogs'));
+        await runTransaction(db, async (tx) => {
+          const deltas: Array<{ targetType: string; targetId: string; diff: number }> = [];
+          for (const entry of entries) {
+            const sub = entry.targetType === 'ingredient' ? 'ingredients' : 'items';
+            const ref = doc(db, 'brands', brandSlug, sub, entry.targetId);
+            const snap = await tx.get(ref);
+            if (!snap.exists()) continue;
+            const prev = Number(snap.data().stock) || 0;
+            deltas.push({
+              targetType: entry.targetType,
+              targetId: entry.targetId,
+              diff: entry.physicalStock - prev,
+            });
+            tx.update(ref, { stock: entry.physicalStock, updatedAt: new Date().toISOString() });
+          }
+          tx.set(logRef, {
+            type: 'opname',
+            entries,
+            deltas,
+            shiftId: activeShift?.id ?? null,
+            createdAt: serverTimestamp(),
+          });
+        });
+        notify('Stok opname tersimpan.');
+      });
     },
   };
 
   const handleOpenShift = async (cashier: string, openingCash: number) => {
-    const shiftId = `shift-${Date.now()}`;
-    const session: ShiftSession = {
-      id: shiftId,
-      cashier,
-      openingCash,
-      openedAt: new Date().toISOString(),
-    };
-    await setDoc(doc(db, 'brands', brandSlug, 'shifts', shiftId), {
-      ...session,
-      status: 'open',
-      createdAt: serverTimestamp(),
+    await runSafe('buka shift', async () => {
+      const shiftId = `shift-${Date.now()}`;
+      const session: Shift = {
+        id: shiftId,
+        cashierName: cashier,
+        openingCash,
+        openedAt: new Date().toISOString(),
+        status: 'open',
+      };
+      await setDoc(doc(db, 'brands', brandSlug, 'shifts', shiftId), {
+        ...session,
+        createdAt: serverTimestamp(),
+      });
+      await saveBrandMeta(brandSlug, { activeShift: session });
+      notify(`Shift dibuka untuk ${cashier}.`);
     });
-    await saveBrandMeta(brandSlug, { activeShift: session });
-    notify(`Shift dibuka untuk ${cashier}.`);
   };
 
   const handleCloseShift = async (closingCash: number, note: string) => {
     if (!activeShift) return;
-    await setDoc(
-      doc(db, 'brands', brandSlug, 'shifts', activeShift.id),
-      {
-        status: 'closed',
-        closingCash,
-        closeNote: note,
-        closedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-    await saveBrandMeta(brandSlug, { activeShift: null });
-    notify(`Shift ${activeShift.cashier} ditutup (${formatRupiah(closingCash)}).`);
+    await runSafe('tutup shift', async () => {
+      await setDoc(
+        doc(db, 'brands', brandSlug, 'shifts', activeShift.id),
+        {
+          status: 'closed',
+          actualCash: closingCash,
+          note,
+          closedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+      await saveBrandMeta(brandSlug, { activeShift: null });
+      notify(`Shift ${activeShift.cashierName} ditutup (${formatRupiah(closingCash)}).`);
+    });
   };
 
   const handleAddPurchase = async (payload: Omit<PurchaseEntry, 'id'>) => {
-    const id = `pur-${Date.now()}`;
-    await upsertBrandDoc(brandSlug, 'purchases', id, { ...payload, id });
-    await upsertBrandDoc(brandSlug, 'ledger', `led-${id}`, {
-      type: 'purchase',
-      direction: 'out',
-      amount: payload.total,
-      shiftId: activeShift?.id ?? null,
-      note: `Pembelian ${payload.itemName} (${payload.supplier})`,
+    await runSafe('catat pembelian supplier', async () => {
+      const id = `pur-${Date.now()}`;
+      await upsertBrandDoc(brandSlug, 'purchases', id, { ...payload, id });
+      await upsertBrandDoc(brandSlug, 'ledger', `led-${id}`, {
+        type: 'purchase',
+        direction: 'out',
+        amount: payload.total,
+        shiftId: activeShift?.id ?? null,
+        note: `Pembelian ${payload.itemName} (${payload.supplier})`,
+      });
+      notify('Pembelian supplier tercatat di kas.');
     });
-    notify('Pembelian supplier tercatat di kas.');
   };
 
   const handleAddConsignment = async (payload: Omit<ConsignmentEntry, 'id'>) => {
-    const id = `cons-${Date.now()}`;
-    await upsertBrandDoc(brandSlug, 'consignments', id, { ...payload, id });
-    notify('Data titip barang tersimpan.');
+    await runSafe('simpan titip barang', async () => {
+      const id = `cons-${Date.now()}`;
+      await upsertBrandDoc(brandSlug, 'consignments', id, { ...payload, id });
+      notify('Data titip barang tersimpan.');
+    });
   };
 
   const handleAddExpense = async (payload: Omit<ExpenseEntry, 'id'>) => {
-    const id = `exp-${Date.now()}`;
-    await upsertBrandDoc(brandSlug, 'expenses', id, { ...payload, id });
-    await upsertBrandDoc(brandSlug, 'ledger', `led-${id}`, {
-      type: 'expense',
-      direction: 'out',
-      amount: payload.amount,
-      shiftId: activeShift?.id ?? null,
-      note: `${payload.category}: ${payload.note}`,
+    await runSafe('catat pengeluaran', async () => {
+      const id = `exp-${Date.now()}`;
+      await upsertBrandDoc(brandSlug, 'expenses', id, { ...payload, id });
+      await upsertBrandDoc(brandSlug, 'ledger', `led-${id}`, {
+        type: 'expense',
+        direction: 'out',
+        amount: payload.amount,
+        shiftId: activeShift?.id ?? null,
+        note: `${payload.category}: ${payload.note}`,
+      });
+      notify('Pengeluaran operasional tercatat di kas.');
     });
-    notify('Pengeluaran operasional tercatat di kas.');
   };
 
   const renderSidebarContent = () => (
     <div className="flex h-full flex-col justify-between p-4">
       <div className="space-y-5">
         <div>
-          <div className="text-base font-extrabold text-[#141715]">Kasir-In</div>
-          <div className="text-xs font-semibold text-[#1B4332]">{settings.brandName}</div>
+          <div className="text-base font-extrabold text-[#141715]">Take It Lab</div>
+          <div className="text-xs font-semibold text-[#1B4332]">{settings.outletName}</div>
           <div className="text-[11px] text-[#6B7280]">brands/{brandSlug}</div>
         </div>
 
@@ -387,9 +737,10 @@ export default function App() {
       </div>
 
       <div className="rounded-xl border border-[#E4E6E2] bg-[#F8FAF9] p-3 text-[11px] text-[#565E59]">
-        <div>Shift: {activeShift ? activeShift.cashier : 'Belum dibuka'}</div>
+        <div>Shift: {activeShift ? activeShift.cashierName : 'Belum dibuka'}</div>
         <div>
-          Pajak: {settings.taxPct}% · HPP: {settings.costMethod}
+          Pajak: {settings.taxRatePct}% · HPP:{' '}
+          {settings.costMethod === 'latest' ? 'Harga Baru' : 'Moving Avg'}
         </div>
       </div>
     </div>
@@ -397,12 +748,10 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen bg-[#F4F6F4] text-[#141715]">
-      {/* Sidebar Desktop */}
       <aside className="hidden w-60 shrink-0 border-r border-[#E4E6E2] bg-white lg:block">
         {renderSidebarContent()}
       </aside>
 
-      {/* Sidebar Mobile */}
       {sidebarOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div className="w-64 bg-white shadow-xl">{renderSidebarContent()}</div>
@@ -415,7 +764,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Area Konten */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[#E4E6E2] bg-white px-4 py-3">
           <div className="flex items-center gap-2.5">
@@ -428,10 +776,10 @@ export default function App() {
             </button>
             <div>
               <div className="text-sm font-bold">
-                Kasir-In · <span className="text-[#1B4332]">{settings.brandName}</span>
+                Take It Lab · <span className="text-[#1B4332]">{settings.outletName}</span>
               </div>
               <div className="text-[11px] text-[#565E59]">
-                {activeShift ? `Shift aktif: ${activeShift.cashier}` : 'Shift nonaktif'}
+                {activeShift ? `Shift aktif: ${activeShift.cashierName}` : 'Shift nonaktif'}
               </div>
             </div>
           </div>
@@ -455,12 +803,12 @@ export default function App() {
           {route === 'pos' && (
             <PosView
               brandSlug={brandSlug}
-              brandName={settings.brandName}
-              activeShift={activeShift}
-              categories={categories}
+              brandName={settings.outletName}
+              activeShift={activeShift as never}
+              categories={categories as never}
               items={items}
-              promos={promos}
-              taxPct={settings.taxPct}
+              promos={promos as never}
+              taxPct={settings.taxRatePct}
               customerName={customerName}
               onCustomerNameChange={setCustomerName}
               onNotify={notify}
@@ -470,7 +818,6 @@ export default function App() {
           {MANAGEMENT_ROUTES.has(route) && (
             <ManagementViews
               route={route as ManagementRoute}
-              brandSlug={brandSlug}
               state={appState}
               handlers={managementHandlers}
             />
@@ -485,7 +832,7 @@ export default function App() {
                 >
               }
               brandSlug={brandSlug}
-              activeShift={activeShift}
+              activeShift={activeShift as never}
               ledger={ledger}
               purchases={purchases}
               consignments={consignments}
@@ -501,14 +848,14 @@ export default function App() {
 
           {route === 'settings' && (
             <div className="max-w-lg space-y-3 rounded-2xl border border-[#E4E6E2] bg-white p-5">
-              <h2 className="text-base font-bold">Pengaturan Brand & Pajak</h2>
+              <h2 className="text-base font-bold">Pengaturan Outlet & Pajak</h2>
               <label className="block space-y-1 text-xs font-semibold">
-                <span>Nama Brand</span>
+                <span>Nama Outlet</span>
                 <input
                   type="text"
-                  value={settings.brandName}
+                  value={settings.outletName}
                   onChange={(e) =>
-                    setSettings((p) => ({ ...p, brandName: e.target.value }))
+                    setSettings((p) => ({ ...p, outletName: e.target.value }))
                   }
                   className="h-10 w-full rounded-xl border border-[#D4D8D1] px-3 text-sm"
                 />
@@ -518,13 +865,15 @@ export default function App() {
                   <span>Pajak (%)</span>
                   <input
                     type="number"
-                    value={settings.taxPct}
-                    onChange={(e) =>
+                    value={settings.taxRatePct}
+                    onChange={(e) => {
+                      const nextRate = Math.max(0, Number(e.target.value) || 0);
                       setSettings((p) => ({
                         ...p,
-                        taxPct: Math.max(0, Number(e.target.value) || 0),
-                      }))
-                    }
+                        taxRatePct: nextRate,
+                        taxEnabled: nextRate > 0,
+                      }));
+                    }}
                     className="h-10 w-full rounded-xl border border-[#D4D8D1] px-3 text-sm"
                   />
                 </label>
@@ -535,22 +884,24 @@ export default function App() {
                     onChange={(e) =>
                       setSettings((p) => ({
                         ...p,
-                        costMethod: e.target.value === 'FIFO' ? 'FIFO' : 'AVG',
+                        costMethod: e.target.value === 'latest' ? 'latest' : 'average',
                       }))
                     }
                     className="h-10 w-full rounded-xl border border-[#D4D8D1] px-3 text-sm"
                   >
-                    <option value="AVG">AVG (Rata-rata)</option>
-                    <option value="FIFO">FIFO</option>
+                    <option value="average">Moving Avg (Rata-rata)</option>
+                    <option value="latest">Harga Baru (Terbaru)</option>
                   </select>
                 </label>
               </div>
               <button
                 type="button"
-                onClick={async () => {
-                  await saveBrandMeta(brandSlug, { settings });
-                  notify('Pengaturan tersimpan ke Firebase.');
-                }}
+                onClick={() =>
+                  void runSafe('simpan pengaturan', async () => {
+                    await saveBrandMeta(brandSlug, { settings });
+                    notify('Pengaturan tersimpan ke Firebase.');
+                  })
+                }
                 className="h-10 rounded-xl bg-[#1B4332] px-4 text-sm font-bold text-white cursor-pointer"
               >
                 Simpan Pengaturan
