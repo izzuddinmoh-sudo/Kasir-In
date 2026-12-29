@@ -39,10 +39,13 @@ import type {
   PromoItem,
   ShiftSession,
   SidebarRoute,
-  StockStation,
 } from './lib/types';
 import { PosView } from './components/PosView';
-import { ManagementViews, type ManagementHandlers, type ManagementRoute } from './components/ManagementViews';
+import {
+  ManagementViews,
+  type ManagementHandlers,
+  type ManagementRoute,
+} from './components/ManagementViews';
 import {
   FinanceView,
   type ConsignmentEntry,
@@ -53,7 +56,11 @@ import {
 
 const NAV_GROUPS: Array<{
   title: string;
-  items: Array<{ route: SidebarRoute; label: string; icon: React.ComponentType<{ className?: string }> }>;
+  items: Array<{
+    route: SidebarRoute;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }>;
 }> = [
   {
     title: 'Operasional',
@@ -177,6 +184,12 @@ export default function App() {
 
   const managementHandlers: ManagementHandlers = {
     onNotify: notify,
+    onForceSync: (payload) => {
+      if (payload.items) setItems(payload.items);
+      if (payload.ingredients) setIngredients(payload.ingredients);
+      if (payload.categories) setCategories(payload.categories);
+      if (payload.promos) setPromos(payload.promos);
+    },
     onSaveFinishedItem: async (payload) => {
       const id = payload.id || `item-${Date.now()}`;
       await upsertBrandDoc(brandSlug, 'items', id, {
@@ -375,7 +388,9 @@ export default function App() {
 
       <div className="rounded-xl border border-[#E4E6E2] bg-[#F8FAF9] p-3 text-[11px] text-[#565E59]">
         <div>Shift: {activeShift ? activeShift.cashier : 'Belum dibuka'}</div>
-        <div>Pajak: {settings.taxPct}% · HPP: {settings.costMethod}</div>
+        <div>
+          Pajak: {settings.taxPct}% · HPP: {settings.costMethod}
+        </div>
       </div>
     </div>
   );
@@ -463,7 +478,12 @@ export default function App() {
 
           {FINANCE_ROUTES.has(route) && (
             <FinanceView
-              route={route as Extract<SidebarRoute, 'purchases' | 'consignment' | 'finance' | 'reports'>}
+              route={
+                route as Extract<
+                  SidebarRoute,
+                  'purchases' | 'consignment' | 'finance' | 'reports'
+                >
+              }
               brandSlug={brandSlug}
               activeShift={activeShift}
               ledger={ledger}
@@ -500,7 +520,10 @@ export default function App() {
                     type="number"
                     value={settings.taxPct}
                     onChange={(e) =>
-                      setSettings((p) => ({ ...p, taxPct: Math.max(0, Number(e.target.value) || 0) }))
+                      setSettings((p) => ({
+                        ...p,
+                        taxPct: Math.max(0, Number(e.target.value) || 0),
+                      }))
                     }
                     className="h-10 w-full rounded-xl border border-[#D4D8D1] px-3 text-sm"
                   />
