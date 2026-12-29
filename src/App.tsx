@@ -188,7 +188,10 @@ export default function App() {
           costMethod?: CostMethod | 'AVG' | 'FIFO';
         };
         const mappedCost: CostMethod =
-          rawSettings.costMethod === 'latest' || rawSettings.costMethod === 'FIFO'
+         const rawCost = rawSettings.costMethod as string | undefined;
+const mappedCost: CostMethod =
+  rawCost === 'latest' || rawCost === 'FIFO' ? 'latest' : 'average';
+
             ? 'latest'
             : 'average';
         const mappedRate =
