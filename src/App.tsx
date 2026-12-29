@@ -30,7 +30,12 @@ import {
   subscribeBrandMeta,
   upsertBrandDoc,
 } from './lib/firebase';
-import { defaultChannelPricing, formatRupiah, resolveBrandSlugFromUrl, todayIsoDate } from './lib/format';
+import {
+  defaultChannelPricing,
+  formatRupiah,
+  resolveBrandSlugFromUrl,
+  todayIsoDate,
+} from './lib/format';
 import type {
   AppState,
   CategoryRecord,
@@ -187,13 +192,9 @@ export default function App() {
           taxPct?: number;
           costMethod?: CostMethod | 'AVG' | 'FIFO';
         };
+        const rawCost = rawSettings.costMethod as string | undefined;
         const mappedCost: CostMethod =
-         const rawCost = rawSettings.costMethod as string | undefined;
-const mappedCost: CostMethod =
-  rawCost === 'latest' || rawCost === 'FIFO' ? 'latest' : 'average';
-
-            ? 'latest'
-            : 'average';
+          rawCost === 'latest' || rawCost === 'FIFO' ? 'latest' : 'average';
         const mappedRate =
           typeof rawSettings.taxRatePct === 'number'
             ? rawSettings.taxRatePct
@@ -286,7 +287,12 @@ const mappedCost: CostMethod =
           latest_cost_per_unit: payload.avg_cost_per_unit,
           updatedAt: nowIso,
         };
-        await upsertBrandDoc(brandSlug, 'ingredients', id, docData as unknown as Record<string, unknown>);
+        await upsertBrandDoc(
+          brandSlug,
+          'ingredients',
+          id,
+          docData as unknown as Record<string, unknown>
+        );
         notify(`Bahan "${payload.name}" ditambahkan.`);
       });
     },
@@ -446,7 +452,12 @@ const mappedCost: CostMethod =
       void runSafe('simpan kategori', async () => {
         const id = payload.id || `cat-${Date.now()}`;
         const docData: CategoryRecord = { id, name: payload.name, slug: payload.slug };
-        await upsertBrandDoc(brandSlug, 'categories', id, docData as unknown as Record<string, unknown>);
+        await upsertBrandDoc(
+          brandSlug,
+          'categories',
+          id,
+          docData as unknown as Record<string, unknown>
+        );
         notify(`Kategori "${payload.name}" tersimpan.`);
       });
     },
@@ -575,7 +586,12 @@ const mappedCost: CostMethod =
           active: payload.active,
           createdAt: new Date().toISOString(),
         };
-        await upsertBrandDoc(brandSlug, 'promos', id, docData as unknown as Record<string, unknown>);
+        await upsertBrandDoc(
+          brandSlug,
+          'promos',
+          id,
+          docData as unknown as Record<string, unknown>
+        );
         notify(`Promo ${payload.code} tersimpan.`);
       });
     },
