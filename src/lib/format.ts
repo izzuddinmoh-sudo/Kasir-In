@@ -632,3 +632,13 @@ export function calculateCartTax(
   };
 }
 
+export function resolveBrandSlugFromUrl(fallback = 'irama-kopi'): string {
+  if (typeof window === 'undefined') return fallback;
+  const params = new URLSearchParams(window.location.search);
+  const raw = (params.get('brand') || fallback).trim().toLowerCase();
+  return raw.replace(/[^a-z0-9-]+/g, '-') || fallback;
+}
+
+export function getInitials(name: string): string {
+  return getMenuInitials(name);
+}
