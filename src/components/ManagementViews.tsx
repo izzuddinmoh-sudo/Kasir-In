@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { collection, getDocs } from 'firebase/firestore';
+import { Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import type {
   AppState,
   CategoryItem,
+  IngredientItem,
   MenuItem,
   PromoItem,
   SidebarRoute,
@@ -16,7 +18,7 @@ import {
   exportRowsToJson,
   parseImportedFile,
 } from '../lib/dataPort';
-import { upsertBrandDoc } from '../lib/firebase';
+import { db, upsertBrandDoc } from '../lib/firebase';
 
 export type ManagementRoute = Extract<
   SidebarRoute,
@@ -68,6 +70,12 @@ export interface ManagementHandlers {
     active: boolean;
   }) => void | Promise<void>;
   onTogglePromo?: (id: string, nextActive: boolean) => void | Promise<void>;
+  onForceSync?: (payload: {
+    items?: MenuItem[];
+    ingredients?: IngredientItem[];
+    categories?: CategoryItem[];
+    promos?: PromoItem[];
+  }) => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -91,6 +99,9 @@ export const ManagementViews: React.FC<ManagementViewsProps> = ({
 
   const [query, setQuery] = useState('');
   const [showAddItem, setShowAddItem] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [savingItem, setSavingItem] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   // Form item
   const [name, setName] = useState('');
@@ -122,6 +133,38 @@ export const ManagementViews: React.FC<ManagementViewsProps> = ({
     min_stock: string;
     avg_cost_per_unit: string;
   } | null>(null);
+
+  const handleRefreshFromDb = async () => {
+    setIsRefreshing(true);
+    try {
+      const fetchSub = async <T,>(sub: string): Promise<T[]> => {
+        const snap = await getDocs(collection(db, 'brands', brandSlug, sub));
+        return snap.docs.map((d) => ({ id: d.id, ...d.data() })) as T[];
+      };
+
+      const [nextItems, nextIngredients, nextCategories, nextPromos] = await Promise.all([
+        fetchSub<MenuItem>('items'),
+        fetchSub<IngredientItem>('ingredients'),
+        fetchSub<CategoryItem>('categories'),
+        fetchSub<PromoItem>('promos'),
+      ]);
+
+      handlers?.onForceSync?.({
+        items: nextItems,
+        ingredients: nextIngredients,
+        categories: nextCategories,
+        promos: nextPromos,
+      });
+      setOpnameMap({});
+      setEditingIng(null);
+      handlers?.onNotify?.('Data berhasil disinkronkan ulang dari database.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal mengambil data dari database.';
+      handlers?.onNotify?.(`Refresh gagal: ${msg}`);
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -234,108 +277,120 @@ export const ManagementViews: React.FC<ManagementViewsProps> = ({
           </p>
         </div>
 
-        {(route === 'mgmt_items' || route === 'mgmt_recipes' || route === 'mgmt_bundles') && (
-          <DataPortBar
-            label="Items"
-            onExportCsv={() =>
-              exportRowsToCsv(
-                items as unknown as Record<string, unknown>[],
-                ['id', 'name', 'sku', 'category', 'station', 'unit', 'sell_price', 'stock', 'min_stock', 'avg_cost_per_unit'],
-                `kasir-in-${brandSlug}-items`
-              )
-            }
-            onExportJson={() => exportRowsToJson(items, `kasir-in-${brandSlug}-items`)}
-            onDownloadTemplate={() =>
-              downloadCsvTemplate(
-                ['id', 'name', 'sku', 'category', 'station', 'unit', 'sell_price', 'stock', 'min_stock', 'avg_cost_per_unit'],
-                'template-items-kasir-in'
-              )
-            }
-            onImportFile={handleImportItems}
-          />
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={isRefreshing}
+            onClick={() => void handleRefreshFromDb()}
+            className="flex h-9 items-center gap-1.5 rounded-xl border border-[#D4D8D1] bg-white px-3 text-xs font-semibold text-[#141715] hover:bg-[#F2F4F1] disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+            <span>{isRefreshing ? 'Menarik...' : 'Refresh DB'}</span>
+          </button>
 
-        {(route === 'mgmt_stock' || route === 'mgmt_opname') && (
-          <DataPortBar
-            label="Bahan"
-            onExportCsv={() =>
-              exportRowsToCsv(
-                ingredients as unknown as Record<string, unknown>[],
-                ['id', 'name', 'sku', 'unit', 'stock', 'min_stock', 'avg_cost_per_unit'],
-                `kasir-in-${brandSlug}-ingredients`
-              )
-            }
-            onExportJson={() => exportRowsToJson(ingredients, `kasir-in-${brandSlug}-ingredients`)}
-            onDownloadTemplate={() =>
-              downloadCsvTemplate(
-                ['id', 'name', 'sku', 'unit', 'stock', 'min_stock', 'avg_cost_per_unit'],
-                'template-ingredients-kasir-in'
-              )
-            }
-            onImportFile={handleImportIngredients}
-          />
-        )}
-
-        {route === 'mgmt_categories' && (
-          <DataPortBar
-            label="Kategori"
-            onExportCsv={() =>
-              exportRowsToCsv(
-                categories as unknown as Record<string, unknown>[],
-                ['id', 'name', 'slug'],
-                `kasir-in-${brandSlug}-categories`
-              )
-            }
-            onExportJson={() => exportRowsToJson(categories, `kasir-in-${brandSlug}-categories`)}
-            onDownloadTemplate={() =>
-              downloadCsvTemplate(['id', 'name', 'slug'], 'template-categories-kasir-in')
-            }
-            onImportFile={async (file) => {
-              const rows = await parseImportedFile<Record<string, string>>(file);
-              for (let i = 0; i < rows.length; i++) {
-                const r = rows[i];
-                if (!r.name?.trim()) continue;
-                const slug = (r.slug || r.name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
-                const id = r.id?.trim() || `cat-${Date.now()}-${i}`;
-                await upsertBrandDoc(brandSlug, 'categories', id, { id, name: r.name.trim(), slug });
+          {(route === 'mgmt_items' || route === 'mgmt_recipes' || route === 'mgmt_bundles') && (
+            <DataPortBar
+              label="Items"
+              onExportCsv={() =>
+                exportRowsToCsv(
+                  items as unknown as Record<string, unknown>[],
+                  ['id', 'name', 'sku', 'category', 'station', 'unit', 'sell_price', 'stock', 'min_stock', 'avg_cost_per_unit'],
+                  `kasir-in-${brandSlug}-items`
+                )
               }
-              handlers?.onNotify?.(`Impor ${rows.length} kategori selesai.`);
-            }}
-          />
-        )}
-
-        {route === 'mgmt_promos' && (
-          <DataPortBar
-            label="Promo"
-            onExportCsv={() =>
-              exportRowsToCsv(
-                promos as unknown as Record<string, unknown>[],
-                ['id', 'code', 'name', 'discountPct', 'active'],
-                `kasir-in-${brandSlug}-promos`
-              )
-            }
-            onExportJson={() => exportRowsToJson(promos, `kasir-in-${brandSlug}-promos`)}
-            onDownloadTemplate={() =>
-              downloadCsvTemplate(['id', 'code', 'name', 'discountPct', 'active'], 'template-promos-kasir-in')
-            }
-            onImportFile={async (file) => {
-              const rows = await parseImportedFile<Record<string, string>>(file);
-              for (let i = 0; i < rows.length; i++) {
-                const r = rows[i];
-                if (!r.code?.trim()) continue;
-                const id = r.id?.trim() || `promo-${Date.now()}-${i}`;
-                await upsertBrandDoc(brandSlug, 'promos', id, {
-                  id,
-                  code: r.code.trim().toUpperCase(),
-                  name: r.name?.trim() || r.code.trim().toUpperCase(),
-                  discountPct: Math.max(0, Number(r.discountPct) || 0),
-                  active: String(r.active ?? 'true').toLowerCase() !== 'false',
-                });
+              onExportJson={() => exportRowsToJson(items, `kasir-in-${brandSlug}-items`)}
+              onDownloadTemplate={() =>
+                downloadCsvTemplate(
+                  ['id', 'name', 'sku', 'category', 'station', 'unit', 'sell_price', 'stock', 'min_stock', 'avg_cost_per_unit'],
+                  'template-items-kasir-in'
+                )
               }
-              handlers?.onNotify?.(`Impor ${rows.length} promo selesai.`);
-            }}
-          />
-        )}
+              onImportFile={handleImportItems}
+            />
+          )}
+
+          {(route === 'mgmt_stock' || route === 'mgmt_opname') && (
+            <DataPortBar
+              label="Bahan"
+              onExportCsv={() =>
+                exportRowsToCsv(
+                  ingredients as unknown as Record<string, unknown>[],
+                  ['id', 'name', 'sku', 'unit', 'stock', 'min_stock', 'avg_cost_per_unit'],
+                  `kasir-in-${brandSlug}-ingredients`
+                )
+              }
+              onExportJson={() => exportRowsToJson(ingredients, `kasir-in-${brandSlug}-ingredients`)}
+              onDownloadTemplate={() =>
+                downloadCsvTemplate(
+                  ['id', 'name', 'sku', 'unit', 'stock', 'min_stock', 'avg_cost_per_unit'],
+                  'template-ingredients-kasir-in'
+                )
+              }
+              onImportFile={handleImportIngredients}
+            />
+          )}
+
+          {route === 'mgmt_categories' && (
+            <DataPortBar
+              label="Kategori"
+              onExportCsv={() =>
+                exportRowsToCsv(
+                  categories as unknown as Record<string, unknown>[],
+                  ['id', 'name', 'slug'],
+                  `kasir-in-${brandSlug}-categories`
+                )
+              }
+              onExportJson={() => exportRowsToJson(categories, `kasir-in-${brandSlug}-categories`)}
+              onDownloadTemplate={() =>
+                downloadCsvTemplate(['id', 'name', 'slug'], 'template-categories-kasir-in')
+              }
+              onImportFile={async (file) => {
+                const rows = await parseImportedFile<Record<string, string>>(file);
+                for (let i = 0; i < rows.length; i++) {
+                  const r = rows[i];
+                  if (!r.name?.trim()) continue;
+                  const slug = (r.slug || r.name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+                  const id = r.id?.trim() || `cat-${Date.now()}-${i}`;
+                  await upsertBrandDoc(brandSlug, 'categories', id, { id, name: r.name.trim(), slug });
+                }
+                handlers?.onNotify?.(`Impor ${rows.length} kategori selesai.`);
+              }}
+            />
+          )}
+
+          {route === 'mgmt_promos' && (
+            <DataPortBar
+              label="Promo"
+              onExportCsv={() =>
+                exportRowsToCsv(
+                  promos as unknown as Record<string, unknown>[],
+                  ['id', 'code', 'name', 'discountPct', 'active'],
+                  `kasir-in-${brandSlug}-promos`
+                )
+              }
+              onExportJson={() => exportRowsToJson(promos, `kasir-in-${brandSlug}-promos`)}
+              onDownloadTemplate={() =>
+                downloadCsvTemplate(['id', 'code', 'name', 'discountPct', 'active'], 'template-promos-kasir-in')
+              }
+              onImportFile={async (file) => {
+                const rows = await parseImportedFile<Record<string, string>>(file);
+                for (let i = 0; i < rows.length; i++) {
+                  const r = rows[i];
+                  if (!r.code?.trim()) continue;
+                  const id = r.id?.trim() || `promo-${Date.now()}-${i}`;
+                  await upsertBrandDoc(brandSlug, 'promos', id, {
+                    id,
+                    code: r.code.trim().toUpperCase(),
+                    name: r.name?.trim() || r.code.trim().toUpperCase(),
+                    discountPct: Math.max(0, Number(r.discountPct) || 0),
+                    active: String(r.active ?? 'true').toLowerCase() !== 'false',
+                  });
+                }
+                handlers?.onNotify?.(`Impor ${rows.length} promo selesai.`);
+              }}
+            />
+          )}
+        </div>
       </div>
 
       {/* Barang / Resep / Bundling */}
@@ -344,7 +399,10 @@ export const ManagementViews: React.FC<ManagementViewsProps> = ({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => setShowAddItem(true)}
+              onClick={() => {
+                setModalError(null);
+                setShowAddItem(true);
+              }}
               className="flex h-10 items-center gap-1.5 rounded-xl bg-[#1B4332] px-4 text-xs font-bold text-white cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -408,6 +466,11 @@ export const ManagementViews: React.FC<ManagementViewsProps> = ({
                 </div>
               );
             })}
+            {filteredItems.length === 0 && (
+              <div className="p-8 text-center text-xs text-[#6B7280]">
+                Belum ada data barang/menu. Klik <strong>Refresh DB</strong> jika baru mengubah database.
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -668,23 +731,33 @@ export const ManagementViews: React.FC<ManagementViewsProps> = ({
       {showAddItem && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
               if (!name.trim()) return;
-              void handlers?.onSaveFinishedItem?.({
-                name: name.trim(),
-                sku: sku.trim() || undefined,
-                category: category.trim() || 'Minuman',
-                station,
-                unit: unit.trim() || 'cup',
-                sell_price: Math.max(0, Number(sellPrice) || 0),
-                stock: Math.max(0, Number(stock) || 0),
-                min_stock: Math.max(0, Number(minStock) || 0),
-                avg_cost_per_unit: Math.max(0, Number(avgCost) || 0),
-              });
-              setName('');
-              setSku('');
-              setShowAddItem(false);
+              setSavingItem(true);
+              setModalError(null);
+              try {
+                await handlers?.onSaveFinishedItem?.({
+                  name: name.trim(),
+                  sku: sku.trim() || undefined,
+                  category: category.trim() || 'Minuman',
+                  station,
+                  unit: unit.trim() || 'cup',
+                  sell_price: Math.max(0, Number(sellPrice) || 0),
+                  stock: Math.max(0, Number(stock) || 0),
+                  min_stock: Math.max(0, Number(minStock) || 0),
+                  avg_cost_per_unit: Math.max(0, Number(avgCost) || 0),
+                });
+                setName('');
+                setSku('');
+                setShowAddItem(false);
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : 'Gagal menyimpan barang ke database.';
+                setModalError(msg);
+                handlers?.onNotify?.(`Gagal simpan: ${msg}`);
+              } finally {
+                setSavingItem(false);
+              }
             }}
             className="w-full max-w-md space-y-3 rounded-2xl border border-[#E4E6E2] bg-white p-5 shadow-xl"
           >
@@ -694,68 +767,116 @@ export const ManagementViews: React.FC<ManagementViewsProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Nama barang / menu *"
-              className="h-10 w-full rounded-xl border border-[#D4D8D1] px-3 text-sm"
-              required
-            />
-            <div className="grid grid-cols-2 gap-2">
+
+            {modalError && (
+              <div className="rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-3 py-2 text-xs font-medium text-[#991B1B]">
+                {modalError}
+              </div>
+            )}
+
+            <label className="block space-y-1 text-xs font-semibold text-[#374151]">
+              <span>Nama Barang / Menu *</span>
               <input
                 type="text"
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                placeholder="Kategori"
-                className="h-10 rounded-xl border border-[#D4D8D1] px-3 text-sm"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Contoh: Kopi Susu Gula Aren"
+                className="h-10 w-full rounded-xl border border-[#D4D8D1] px-3 text-sm font-normal"
+                required
               />
-              <select
-                value={station}
-                onChange={(e) => setStation(e.target.value as StockStation)}
-                className="h-10 rounded-xl border border-[#D4D8D1] px-3 text-sm"
-              >
-                <option value="bar">Bar</option>
-                <option value="kitchen">Kitchen</option>
-                <option value="retail">Retail</option>
-              </select>
+            </label>
+
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block space-y-1 text-xs font-semibold text-[#374151]">
+                <span>Kategori</span>
+                <input
+                  type="text"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className="h-10 w-full rounded-xl border border-[#D4D8D1] px-3 text-sm font-normal"
+                />
+              </label>
+              <label className="block space-y-1 text-xs font-semibold text-[#374151]">
+                <span>Stasiun Cetak</span>
+                <select
+                  value={station}
+                  onChange={(e) => setStation(e.target.value as StockStation)}
+                  className="h-10 w-full rounded-xl border border-[#D4D8D1] px-3 text-sm font-normal"
+                >
+                  <option value="bar">Bar</option>
+                  <option value="kitchen">Kitchen</option>
+                  <option value="retail">Retail</option>
+                </select>
+              </label>
             </div>
+
             <div className="grid grid-cols-3 gap-2">
-              <input
-                type="number"
-                value={sellPrice}
-                onChange={(e) => setSellPrice(e.target.value)}
-                placeholder="Harga jual"
-                className="h-10 rounded-xl border border-[#D4D8D1] px-3 text-sm"
-              />
-              <input
-                type="number"
-                value={avgCost}
-                onChange={(e) => setAvgCost(e.target.value)}
-                placeholder="HPP"
-                className="h-10 rounded-xl border border-[#D4D8D1] px-3 text-sm"
-              />
-              <input
-                type="number"
-                value={stock}
-                onChange={(e) => setStock(e.target.value)}
-                placeholder="Stok"
-                className="h-10 rounded-xl border border-[#D4D8D1] px-3 text-sm"
-              />
+              <label className="block space-y-1 text-xs font-semibold text-[#374151]">
+                <span>Harga Jual</span>
+                <input
+                  type="number"
+                  value={sellPrice}
+                  onChange={(e) => setSellPrice(e.target.value)}
+                  className="h-10 w-full rounded-xl border border-[#D4D8D1] px-3 text-sm font-normal"
+                />
+              </label>
+              <label className="block space-y-1 text-xs font-semibold text-[#374151]">
+                <span>HPP / Modal</span>
+                <input
+                  type="number"
+                  value={avgCost}
+                  onChange={(e) => setAvgCost(e.target.value)}
+                  className="h-10 w-full rounded-xl border border-[#D4D8D1] px-3 text-sm font-normal"
+                />
+              </label>
+              <label className="block space-y-1 text-xs font-semibold text-[#374151]">
+                <span>Stok Awal</span>
+                <input
+                  type="number"
+                  value={stock}
+                  onChange={(e) => setStock(e.target.value)}
+                  className="h-10 w-full rounded-xl border border-[#D4D8D1] px-3 text-sm font-normal"
+                />
+              </label>
             </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block space-y-1 text-xs font-semibold text-[#374151]">
+                <span>Satuan</span>
+                <input
+                  type="text"
+                  value={unit}
+                  onChange={(e) => setUnit(e.target.value)}
+                  placeholder="cup / pcs / porsi"
+                  className="h-10 w-full rounded-xl border border-[#D4D8D1] px-3 text-sm font-normal"
+                />
+              </label>
+              <label className="block space-y-1 text-xs font-semibold text-[#374151]">
+                <span>Stok Minimum</span>
+                <input
+                  type="number"
+                  value={minStock}
+                  onChange={(e) => setMinStock(e.target.value)}
+                  className="h-10 w-full rounded-xl border border-[#D4D8D1] px-3 text-sm font-normal"
+                />
+              </label>
+            </div>
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
+                disabled={savingItem}
                 onClick={() => setShowAddItem(false)}
-                className="h-10 rounded-xl border border-[#D4D8D1] px-4 text-sm cursor-pointer"
+                className="h-10 rounded-xl border border-[#D4D8D1] px-4 text-sm cursor-pointer disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="h-10 rounded-xl bg-[#1B4332] px-4 text-sm font-bold text-white cursor-pointer"
+                disabled={savingItem}
+                className="h-10 rounded-xl bg-[#1B4332] px-4 text-sm font-bold text-white cursor-pointer disabled:opacity-50"
               >
-                Simpan
+                {savingItem ? 'Menyimpan...' : 'Simpan'}
               </button>
             </div>
           </form>
