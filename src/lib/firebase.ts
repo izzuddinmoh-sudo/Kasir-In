@@ -1,5 +1,4 @@
-import { getApps, initializeApp } from 'firebase/app';
-import { getAnalytics, isSupported as isAnalyticsSupported, type Analytics } from 'firebase/analytics';
+import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   collection,
   doc,
@@ -10,47 +9,127 @@ import {
   setDoc,
   type Unsubscribe,
 } from 'firebase/firestore';
-import type { AppState, MenuItem, PaymentMethod, SalesChannel } from './types';
+import type {
+  PaymentMethod,
+  SalesChannel,
+  ShiftSession,
+  StockStation,
+  UserMode,
+} from './types';
 
 export const firebaseConfig = {
-  apiKey: 'AIzaSyBvhtURz5jubR_CZqhwCxLPeUcesntU9Rs',
-  authDomain: 'kasir-irama-kopi.firebaseapp.com',
-  projectId: 'kasir-irama-kopi',
-  storageBucket: 'kasir-irama-kopi.firebasestorage.app',
-  messagingSenderId: '862896064799',
-  appId: '1:862896064799:web:df7dc24d3bf9a4ceca882a',
-  measurementId: 'G-ZZ42ZZ49CK',
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'kasir-irama-kopi',
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || '',
 };
 
-export const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
+export const isFirebaseConfigured = Boolean(firebaseConfig.projectId);
+
+const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app);
 
-let analyticsPromise: Promise<Analytics | null> | null = null;
-export function initAnalyticsSafe(): Promise<Analytics | null> {
-  if (typeof window === 'undefined') return Promise.resolve(null);
-  if (!analyticsPromise) {
-    analyticsPromise = isAnalyticsSupported()
-      .then((supported) => (supported ? getAnalytics(app) : null))
-      .catch(() => null);
+// Diambil dari pola guard di firebase.docx, disesuaikan ke koleksi Kasir-In
+const OWNER_ONLY_COLLECTIONS = new Set([
+  'pricing_changes',
+  'recipes',
+  'min_stock_changes',
+  'void_actions',
+  'settings',
+]);
+
+export function brandCollectionPath(brandSlug: string, subCollection: string): string {
+  return `brands/${brandSlug}/${subCollection}`;
+}
+
+export function assertRolePermission(role: UserMode, subCollection: string): void {
+  if (OWNER_ONLY_COLLECTIONS.has(subCollection) && role !== 'owner') {
+    throw new Error(`Akses ditolak: koleksi "${subCollection}" hanya untuk role Owner.`);
   }
-  return analyticsPromise;
 }
 
-export interface CheckoutLine {
-  itemId: string;
-  name: string;
-  qty: number;
-  price: number;
-  cost: number;
-  station?: MenuItem['station'];
-  note?: string;
+export interface BrandMetaDoc {
+  settings?: {
+    brandName?: string;
+    costMethod?: 'AVG' | 'FIFO';
+    taxPct?: number;
+  };
+  activeShift?: ShiftSession | null;
 }
 
-export interface CheckoutPayload {
+export function subscribeBrandMeta(
+  brandSlug: string,
+  onData: (meta: BrandMetaDoc) => void
+): Unsubscribe {
+  const ref = doc(db, 'brands', brandSlug);
+  return onSnapshot(ref, (snap) => {
+    if (!snap.exists()) {
+      onData({});
+      return;
+    }
+    onData(snap.data() as BrandMetaDoc);
+  });
+}
+
+export async function saveBrandMeta(
+  brandSlug: string,
+  patch: BrandMetaDoc,
+  role: UserMode = 'owner'
+): Promise<void> {
+  assertRolePermission(role, 'settings');
+  const ref = doc(db, 'brands', brandSlug);
+  await setDoc(
+    ref,
+    {
+      ...patch,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+}
+
+export function subscribeBrandCollection<T extends { id: string }>(
+  brandSlug: string,
+  subCollection: string,
+  onData: (rows: T[]) => void
+): Unsubscribe {
+  const colRef = collection(db, 'brands', brandSlug, subCollection);
+  return onSnapshot(colRef, (snap) => {
+    const rows = snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<T, 'id'>),
+    })) as T[];
+    onData(rows);
+  });
+}
+
+export async function upsertBrandDoc(
+  brandSlug: string,
+  subCollection: string,
+  docId: string,
+  data: Record<string, unknown>,
+  role: UserMode = 'owner'
+): Promise<void> {
+  assertRolePermission(role, subCollection);
+  const ref = doc(db, 'brands', brandSlug, subCollection, docId);
+  await setDoc(
+    ref,
+    {
+      ...data,
+      id: docId,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+}
+
+export interface CommitPosTransactionInput {
   brandSlug: string;
   shiftId: string | null;
   cashier: string;
-  customerName?: string;
+  customerName: string;
   tableOrQueue?: string;
   channel: SalesChannel;
   paymentMethod: PaymentMethod;
@@ -58,170 +137,80 @@ export interface CheckoutPayload {
   discountAmount: number;
   taxAmount: number;
   total: number;
-  amountPaid?: number;
-  change?: number;
-  lines: CheckoutLine[];
+  amountPaid: number;
+  change: number;
+  lines: Array<{
+    itemId: string;
+    name: string;
+    qty: number;
+    price: number;
+    cost: number;
+    station?: StockStation;
+    note?: string;
+  }>;
 }
 
-export function subscribeBrandCollection<T>(
-  brandSlug: string,
-  subcollection: string,
-  onChange: (rows: T[]) => void
-): Unsubscribe {
-  const colRef = collection(db, 'brands', brandSlug, subcollection);
-  return onSnapshot(colRef, (snap) => {
-    const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() })) as T[];
-    onChange(rows);
-  });
-}
-
-export function subscribeBrandMeta(
-  brandSlug: string,
-  onMeta: (meta: Partial<AppState>) => void
-): Unsubscribe {
-  const ref = doc(db, 'brands', brandSlug);
-  return onSnapshot(ref, (snap) => {
-    if (snap.exists()) {
-      onMeta(snap.data() as Partial<AppState>);
-    }
-  });
-}
-
-export async function saveBrandMeta(brandSlug: string, patch: Partial<AppState>): Promise<void> {
-  const ref = doc(db, 'brands', brandSlug);
-  await setDoc(ref, { ...patch, updatedAt: serverTimestamp() }, { merge: true });
-}
-
-export async function upsertBrandDoc(
-  brandSlug: string,
-  subcollection: string,
-  id: string,
-  data: Record<string, unknown>
-): Promise<void> {
-  const ref = doc(db, 'brands', brandSlug, subcollection, id);
-  await setDoc(ref, { ...data, updatedAt: serverTimestamp() }, { merge: true });
-}
-
-export async function commitPosTransaction(payload: CheckoutPayload): Promise<string> {
-  const brandRef = doc(db, 'brands', payload.brandSlug);
-  const txRef = doc(collection(db, 'brands', payload.brandSlug, 'transactions'));
-  const ledgerRef = doc(collection(db, 'brands', payload.brandSlug, 'ledger'));
-  const stockLogRef = doc(collection(db, 'brands', payload.brandSlug, 'stockLogs'));
+export async function commitPosTransaction(
+  input: CommitPosTransactionInput
+): Promise<string> {
+  const txRef = doc(collection(db, 'brands', input.brandSlug, 'transactions'));
+  const ledgerRef = doc(collection(db, 'brands', input.brandSlug, 'ledger'));
 
   await runTransaction(db, async (tx) => {
     const itemSnaps = await Promise.all(
-      payload.lines.map((line) =>
-        tx.get(doc(db, 'brands', payload.brandSlug, 'items', line.itemId))
+      input.lines.map((line) =>
+        tx.get(doc(db, 'brands', input.brandSlug, 'items', line.itemId))
       )
     );
 
-    const ingredientIds = new Set<string>();
-    itemSnaps.forEach((snap, idx) => {
-      if (!snap.exists()) return;
-      const item = snap.data() as MenuItem;
-      const qty = payload.lines[idx].qty;
-      if (item.stock_type === 'recipe' && item.recipe?.length) {
-        const coveredByBatch = Math.min(Number(item.batch_stock ?? 0), qty);
-        if (qty - coveredByBatch > 0) {
-          item.recipe.forEach((r) => ingredientIds.add(r.ingredientId));
-        }
-      }
-    });
-
-    const ingSnaps = await Promise.all(
-      Array.from(ingredientIds).map(async (ingId) => ({
-        ingId,
-        snap: await tx.get(doc(db, 'brands', payload.brandSlug, 'ingredients', ingId)),
-      }))
-    );
-
-    const ingStockMap = new Map<string, number>();
-    ingSnaps.forEach(({ ingId, snap }) => {
-      if (snap.exists()) {
-        ingStockMap.set(ingId, Number(snap.data().stock ?? 0));
-      }
-    });
-
     let totalCogs = 0;
 
-    for (let i = 0; i < payload.lines.length; i++) {
-      const line = payload.lines[i];
-      const snap = itemSnaps[i];
-      if (!snap.exists()) {
-        totalCogs += line.cost * line.qty;
-        continue;
-      }
+    input.lines.forEach((line, idx) => {
+      const snap = itemSnaps[idx];
+      const lineCost = (Number(line.cost) || 0) * line.qty;
+      totalCogs += lineCost;
 
-      const item = snap.data() as MenuItem;
-      const unitCost = Number(item.avg_cost_per_unit ?? line.cost ?? 0);
-      totalCogs += unitCost * line.qty;
-
-      if (item.stock_type === 'recipe' && item.recipe?.length) {
-        const currentBatch = Number(item.batch_stock ?? 0);
-        const usedBatch = Math.min(currentBatch, line.qty);
-        const remainQty = line.qty - usedBatch;
-
-        tx.update(snap.ref, { batch_stock: Math.max(0, currentBatch - usedBatch) });
-
-        if (remainQty > 0) {
-          for (const comp of item.recipe) {
-            const nextIng = Math.max(
-              0,
-              (ingStockMap.get(comp.ingredientId) ?? 0) - comp.qty * remainQty
-            );
-            ingStockMap.set(comp.ingredientId, nextIng);
-            tx.update(
-              doc(db, 'brands', payload.brandSlug, 'ingredients', comp.ingredientId),
-              { stock: nextIng }
-            );
+      if (snap && snap.exists()) {
+        const data = snap.data() as {
+          stock_type?: 'finished' | 'recipe' | 'bundle';
+          stock?: number;
+          batch_stock?: number;
+        };
+        if (data.stock_type === 'recipe') {
+          const prevBatch = Number(data.batch_stock) || 0;
+          if (prevBatch > 0) {
+            tx.update(snap.ref, {
+              batch_stock: Math.max(0, prevBatch - line.qty),
+            });
           }
+        } else if (data.stock_type !== 'bundle') {
+          const prevStock = Number(data.stock) || 0;
+          tx.update(snap.ref, {
+            stock: Math.max(0, prevStock - line.qty),
+          });
         }
-      } else {
-        const currentStock = Number(item.stock ?? 0);
-        tx.update(snap.ref, { stock: Math.max(0, currentStock - line.qty) });
       }
-    }
+    });
 
     tx.set(txRef, {
-      shiftId: payload.shiftId,
-      cashier: payload.cashier,
-      customerName: payload.customerName?.trim() || 'Umum',
-      tableOrQueue: payload.tableOrQueue?.trim() || '',
-      channel: payload.channel,
-      paymentMethod: payload.paymentMethod,
-      subtotal: payload.subtotal,
-      discountAmount: payload.discountAmount,
-      taxAmount: payload.taxAmount,
-      total: payload.total,
-      amountPaid: payload.amountPaid ?? payload.total,
-      change: payload.change ?? 0,
+      ...input,
+      id: txRef.id,
       cogs: totalCogs,
-      lines: payload.lines,
+      status: 'completed',
       createdAt: serverTimestamp(),
     });
 
     tx.set(ledgerRef, {
-      type: 'sale_income',
+      type: 'pos_sale',
       direction: 'in',
-      txId: txRef.id,
-      shiftId: payload.shiftId,
-      customerName: payload.customerName?.trim() || 'Umum',
-      paymentMethod: payload.paymentMethod,
-      amount: payload.total,
+      amount: input.total,
       cogs: totalCogs,
-      note: `POS ${payload.channel} (${payload.paymentMethod})`,
+      shiftId: input.shiftId,
+      customerName: input.customerName,
+      transactionId: txRef.id,
+      note: `POS #${txRef.id.slice(-6).toUpperCase()} · ${input.customerName} (${input.paymentMethod})`,
       createdAt: serverTimestamp(),
     });
-
-    tx.set(stockLogRef, {
-      type: 'sale',
-      txId: txRef.id,
-      shiftId: payload.shiftId,
-      lines: payload.lines,
-      createdAt: serverTimestamp(),
-    });
-
-    tx.set(brandRef, { lastTxAt: serverTimestamp() }, { merge: true });
   });
 
   return txRef.id;
