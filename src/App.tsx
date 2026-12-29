@@ -827,6 +827,7 @@ export default function App() {
               categories={categories as never}
               items={items}
               promos={promos as never}
+              settings={settings as never}
               taxPct={settings.taxRatePct}
               customerName={customerName}
               onCustomerNameChange={setCustomerName}
@@ -932,3 +933,4 @@ export default function App() {
     </div>
   );
 }
+
