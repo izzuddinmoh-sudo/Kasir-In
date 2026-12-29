@@ -10,14 +10,14 @@ import {
   User,
 } from 'lucide-react';
 import type {
-  CategoryItem,
+  CategoryRecord,
   MenuItem,
   PaymentMethod,
-  PromoItem,
+  PromoRecord,
   SalesChannel,
-  ShiftSession,
+  Shift,
 } from '../lib/types';
-import { formatRupiah, getInitials } from '../lib/format';
+import { formatRupiah, getChannelPrice, getInitials } from '../lib/format';
 import {
   DEFAULT_PRINTER_PROFILES,
   exportReceiptPdf,
@@ -35,10 +35,10 @@ export interface CartLine {
 interface PosViewProps {
   brandSlug: string;
   brandName: string;
-  activeShift: ShiftSession | null;
-  categories: CategoryItem[];
+  activeShift: Shift | null;
+  categories: CategoryRecord[];
   items: MenuItem[];
-  promos: PromoItem[];
+  promos: PromoRecord[];
   taxPct: number;
   customerName: string;
   onCustomerNameChange: (value: string) => void;
@@ -46,10 +46,10 @@ interface PosViewProps {
 }
 
 const CHANNELS: Array<{ id: SalesChannel; label: string }> = [
-  { id: 'dine_in', label: 'Dine In' },
-  { id: 'takeaway', label: 'Takeaway' },
+  { id: 'offline', label: 'Offline' },
   { id: 'gofood', label: 'GoFood' },
   { id: 'grabfood', label: 'GrabFood' },
+  { id: 'shopeefood', label: 'ShopeeFood' },
 ];
 
 const PAYMENT_METHODS: Array<{ id: PaymentMethod; label: string }> = [
@@ -72,7 +72,7 @@ export const PosView: React.FC<PosViewProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [channel, setChannel] = useState<SalesChannel>('dine_in');
+  const [channel, setChannel] = useState<SalesChannel>('offline');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [tableOrQueue, setTableOrQueue] = useState('');
   const [promoCode, setPromoCode] = useState('');
@@ -81,11 +81,11 @@ export const PosView: React.FC<PosViewProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [lastReceipt, setLastReceipt] = useState<PrintableReceipt | null>(null);
 
+  const cashierLabel = activeShift?.cashierName || 'Kasir';
+
   const getItemPrice = (item: MenuItem): number => {
-    const channelPrice = item.channel_prices?.[channel];
-    return typeof channelPrice === 'number' && channelPrice > 0
-      ? channelPrice
-      : item.sell_price;
+    const channelPrice = getChannelPrice(item, channel);
+    return channelPrice > 0 ? channelPrice : item.sell_price;
   };
 
   const filteredItems = useMemo(() => {
@@ -178,10 +178,10 @@ export const PosView: React.FC<PosViewProps> = ({
       const txId = await commitPosTransaction({
         brandSlug,
         shiftId: activeShift?.id ?? null,
-        cashier: activeShift?.cashier ?? 'Kasir',
+        cashier: cashierLabel,
         customerName: customerName.trim() || 'Umum',
         tableOrQueue: tableOrQueue.trim() || undefined,
-        channel,
+        channel: channel as never,
         paymentMethod,
         subtotal,
         discountAmount,
@@ -198,7 +198,7 @@ export const PosView: React.FC<PosViewProps> = ({
         orderNo: txId.slice(-6).toUpperCase(),
         customerName: customerName.trim() || 'Umum',
         tableOrQueue: tableOrQueue.trim() || undefined,
-        cashier: activeShift?.cashier ?? 'Kasir',
+        cashier: cashierLabel,
         paymentMethod,
         createdAt: new Date().toLocaleString('id-ID'),
         lines,
@@ -230,7 +230,6 @@ export const PosView: React.FC<PosViewProps> = ({
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      {/* Katalog Menu */}
       <div className="space-y-3 lg:col-span-7">
         <div className="flex flex-col gap-2.5 rounded-2xl border border-[#E4E6E2] bg-white p-3.5 sm:flex-row sm:items-center">
           <label className="relative flex-1">
@@ -333,7 +332,6 @@ export const PosView: React.FC<PosViewProps> = ({
         </div>
       </div>
 
-      {/* Keranjang & Checkout */}
       <div className="space-y-3 lg:col-span-5">
         <div className="space-y-3 rounded-2xl border border-[#E4E6E2] bg-white p-4">
           <div className="flex items-center justify-between">
@@ -492,7 +490,6 @@ export const PosView: React.FC<PosViewProps> = ({
           </button>
         </div>
 
-        {/* Panel Cetak Cepat 3 Thermal + PDF untuk Struk Terakhir */}
         {lastReceipt && (
           <div className="space-y-2 rounded-2xl border border-[#E4E6E2] bg-white p-3.5">
             <div className="text-xs font-bold text-[#141715]">
